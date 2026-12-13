@@ -1,10 +1,12 @@
-/* Remember When: two-player photo guessing game. */
+/* Remember When: photo guessing game for up to 6 players. */
 const $=s=>document.querySelector(s);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const STYLE='https://tiles.openfreemap.org/styles/liberty';
-const COL=['#e11d74','#2b7bff'];
+const COL=['#e11d74','#2b7bff','#e8a300','#0ca678','#7048e8','#15aabf'];
+const TRUTH='#111827',MAXP=6,ROUND_MS=window.RW_ROUND_MS||60000;
 const VIEWS={ne:{c:[-75.6,39.9],z:6.2,k:250,label:'Northeast US'},us:{c:[-98.5,39.5],z:3.3,k:800,label:'Whole USA'},world:{c:[0,20],z:1.3,k:2500,label:'Whole world'}};
-const S={uid:null,room:null,members:[],photos:[],guesses:[],urls:{},myName:'',filter:'all',draft:null,sig:'',unsub:null,poll:null};
+const S={uid:null,room:null,members:[],pending:[],photos:[],guesses:[],urls:{},filter:'all',draft:null,sig:'',unsub:null,poll:null,clock:null,pend:null,offset:0,revealKey:'',revealAt:0};
+const T={iv:null,sent:false,lastClose:0};
 let gmap=null,mmap=null,uploading=false;
 
 /* ---------- helpers ---------- */
@@ -20,21 +22,31 @@ const mi=k=>{const m=k*.621371;return m<10?m.toFixed(1):Math.round(m).toLocaleSt
 const sc=(d,k)=>Math.round(5000*Math.exp(-d/k));
 const shuffle=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
 const uuid=()=>crypto.randomUUID?crypto.randomUUID():'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.random()*16|0;return(c==='x'?r:(r&3|8)).toString(16)});
+const ord=n=>{const s=['th','st','nd','rd'],v=n%100;return n+(s[(v-20)%10]||s[v]||s[0])};
 const playable=p=>!!(p.taken_on&&p.lat!=null&&p.lng!=null);
+const isHost=()=>!!S.room&&S.room.created_by===S.uid;
 const memberIdx=uid=>S.members.findIndex(m=>m.user_id===uid);
 const colorOf=uid=>COL[memberIdx(uid)]||'#888';
 const nameOf=uid=>(S.members.find(m=>m.user_id===uid)||{}).name||'Player';
+const hostName=()=>nameOf(S.room.created_by);
 const view=()=>VIEWS[S.room&&S.room.start_view]||VIEWS.ne;
 const roomLink=()=>location.origin+location.pathname+'#/r/'+S.room.code;
 const mine=()=>S.photos.filter(p=>p.owner===S.uid);
+const players=()=>(S.room.players||[]).map(id=>S.members.find(m=>m.user_id===id)).filter(Boolean);
+const readyPhotos=()=>S.photos.filter(p=>playable(p)&&p.enabled);
+const serverNow=()=>Date.now()+S.offset;
+const deadline=()=>Date.parse(S.room.round_started_at)+ROUND_MS;
 
 function toast(msg,opts={}){const t=$('#toast');t.hidden=false;t.innerHTML=`<span>${esc(msg)}</span>${opts.keep?'':'<button id="tx">OK</button>'}`;if(!opts.keep){$('#tx').onclick=()=>{t.hidden=true}}
   clearTimeout(toast.t);const ms=opts.keep?0:(opts.ms||9000);if(ms)toast.t=setTimeout(()=>{t.hidden=true},ms)}
 const untoast=()=>{$('#toast').hidden=true};
 
 function friendly(e){const m=(e&&e.message)||String(e);
-  if(/room_full/.test(m))return'That game already has two players.';
+  if(/room_full/.test(m))return'That game is full (6 players is the maximum).';
   if(/room_not_found/.test(m))return'No game found with that code.';
+  if(/host_only/.test(m))return'Only the host can do that.';
+  if(/not_player/.test(m))return'You joined after this game started. You’ll be in the next one.';
+  if(/name_required/.test(m))return'Enter your name first.';
   if(/anonymous/i.test(m))return'Anonymous sign-ins are switched off in Supabase. Turn on Authentication > Sign In / Providers > Allow anonymous sign-ins.';
   if(/Failed to fetch|NetworkError|Load failed/i.test(m))return'Can’t reach the server. Check your internet connection.';
   return m}
@@ -48,15 +60,17 @@ async function ensureUrls(paths){
   for(const p of need)if(got[p])S.urls[p]={url:got[p],exp:now+3600000}}
 function neededPaths(){
   const r=S.room;if(!r)return[];
-  if(r.status==='playing'){const id=r.deck[r.round],nx=r.deck[r.round+1],out=[];
-    for(const i of[id,nx]){const p=S.photos.find(x=>x.id===i);if(p)out.push(p.path+'.jpg')}return out}
+  if(r.status==='playing'){
+    if(r.round>=r.deck.length)return r.deck.map(id=>S.photos.find(x=>x.id===id)).filter(Boolean).map(p=>p.path+'_t.jpg');
+    const out=[];for(const i of[r.deck[r.round],r.deck[r.round+1]]){const p=S.photos.find(x=>x.id===i);if(p)out.push(p.path+'.jpg')}return out}
   return S.photos.map(p=>p.path+'_t.jpg')}
 
 /* ---------- data loading ---------- */
 let inflight=null,rerun=false;
 async function loadOnce(){
   const d=await API.load(S.room.id);
-  S.room=d.room;S.members=d.members;S.photos=d.photos;S.guesses=d.guesses;
+  S.room=d.room;S.photos=d.photos;S.guesses=d.guesses;
+  S.members=d.members.filter(m=>m.status==='approved');S.pending=d.members.filter(m=>m.status==='pending');
   await ensureUrls(neededPaths());paint(false)}
 /* If a refresh is already running, ask for one more pass and wait for it, so callers always see fresh data. */
 function refresh(){
@@ -64,12 +78,14 @@ function refresh(){
   if(inflight){rerun=true;return inflight}
   inflight=(async()=>{try{do{rerun=false;try{await loadOnce()}catch(e){console.warn(e)}}while(rerun)}finally{inflight=null}})();
   return inflight}
+async function syncClock(){try{const t0=Date.now(),s=await API.serverNow(),t1=Date.now();S.offset=s-(t0+t1)/2}catch(e){}}
 
 function startLive(){
   stopLive();
   S.unsub=API.subscribe(S.room.id,()=>refresh());
-  S.poll=setInterval(()=>{if(!document.hidden)refresh()},4000)}
-function stopLive(){if(S.unsub){S.unsub();S.unsub=null}clearInterval(S.poll);S.poll=null}
+  S.poll=setInterval(()=>{if(!document.hidden)refresh()},4000);
+  S.clock=setInterval(syncClock,60000)}
+function stopLive(){if(S.unsub){S.unsub();S.unsub=null}clearInterval(S.poll);clearInterval(S.clock);clearInterval(S.pend);S.poll=S.clock=S.pend=null}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
 window.addEventListener('online',()=>refresh());
 window.addEventListener('pageshow',()=>refresh());
@@ -80,21 +96,24 @@ function remember(code){const r=recent().filter(x=>x.code!==code);r.unshift({cod
 function forget(code){lsSet('rw_recent',JSON.stringify(recent().filter(x=>x.code!==code)))}
 
 async function route(){
-  stopLive();S.room=null;S.sig='';closeMaps();
+  stopLive();clearTimer();closeMaps();S.room=null;S.members=[];S.pending=[];S.photos=[];S.guesses=[];S.sig='';S.draft=null;
+  setHeader();renderReqs();
   const m=location.hash.match(/^#\/r\/([a-z0-9]+)/i);
   if(!m){renderHome();return}
   const code=m[1].toLowerCase();
   try{
     const r=await API.roomByCode(code);
-    if(!r){renderJoin(code);return}
-    S.room=r;remember(code);
-    $('#root').innerHTML='<p class="note">Loading…</p>';
-    await refresh();startLive();
+    if(r){S.room=r;remember(code);$('#root').innerHTML='<p class="note">Loading…</p>';await syncClock();await refresh();startLive();return}
+    const ms=await API.membership(code);
+    if(ms.status==='pending')renderPending(code);
+    else if(ms.status==='declined')renderDeclined();
+    else if(ms.status==='approved'){setTimeout(route,600)}
+    else renderJoin(code)
   }catch(e){renderError(e)}}
 
 function renderError(e){$('#root').innerHTML=`<div class="card"><h2>Something went wrong</h2><p class="err">${esc(friendly(e))}</p><button class="pri" id="rt">Try again</button></div>`;$('#rt').onclick=()=>route()}
 
-/* ---------- screens ---------- */
+/* ---------- screens before you are in a game ---------- */
 function setHeader(){const h=$('#hdr');
   if(!S.room){h.innerHTML='';return}
   h.innerHTML=`<button class="sm" id="shr">Invite link</button>`;
@@ -103,12 +122,12 @@ function setHeader(){const h=$('#hdr');
 async function shareLink(){
   const url=roomLink();
   try{if(navigator.share){await navigator.share({title:'Remember When',text:'Join my photo guessing game:',url});return}}catch(e){if(e&&e.name==='AbortError')return}
-  try{await navigator.clipboard.writeText(url);toast('Link copied. Send it to your partner.',{ms:4000})}catch(e){prompt('Copy this link:',url)}}
+  try{await navigator.clipboard.writeText(url);toast('Link copied. Send it to your friends.',{ms:4000})}catch(e){prompt('Copy this link:',url)}}
 
 function renderHome(){
-  setHeader();const nm=lsGet('rw_name')||'';const rec=recent();
-  $('#root').innerHTML=`<div class="card"><h2>Photo guessing for two</h2>
-  <p class="note">Each of you adds photos from your camera roll. Then you guess when and where each one was taken, on your own phones, at the same time.</p>
+  const nm=lsGet('rw_name')||'';const rec=recent();
+  $('#root').innerHTML=`<div class="card"><h2>Photo guessing for friends</h2>
+  <p class="note">Everyone adds photos from their camera roll. Then you all guess when and where each one was taken, on your own phones, at the same time. Up to 6 players, and you approve who joins.</p>
   <label>Your name<input id="nm" value="${esc(nm)}" placeholder="Your name" maxlength="30" autocomplete="given-name"></label>
   <button class="pri" id="mk" style="width:100%">Start a new game</button><p id="e1" class="err note"></p></div>
   <div class="card"><h3>Have an invite code?</h3>
@@ -121,62 +140,89 @@ function renderHome(){
   $('#jn').onclick=()=>{const v=$('#cd').value.trim(),m=v.match(/([a-z0-9]{12})\s*$/i);if(!m){$('#e2').textContent='That doesn’t look like a game code.';return}location.hash='#/r/'+m[1].toLowerCase()};
   document.querySelectorAll('[data-code]').forEach(b=>b.onclick=()=>{location.hash='#/r/'+b.dataset.code})}
 
-function renderJoin(code,msg){
-  setHeader();const nm=lsGet('rw_name')||'';
-  $('#root').innerHTML=`<div class="card"><h2>You’re invited</h2><p class="note">Enter your name to join this game.</p>
+function renderJoin(code){
+  const nm=lsGet('rw_name')||'';
+  $('#root').innerHTML=`<div class="card"><h2>You’re invited</h2><p class="note">Enter your name. The host will get a request and has to approve you before you can see anything.</p>
   <label>Your name<input id="nm" value="${esc(nm)}" placeholder="Your name" maxlength="30" autocomplete="given-name"></label>
-  <button class="pri" id="jn" style="width:100%">Join game</button><p id="e" class="err note">${esc(msg||'')}</p></div>`;
+  <button class="pri" id="jn" style="width:100%">Ask to join</button><p id="e" class="err note"></p></div>`;
   $('#jn').onclick=async()=>{const n=$('#nm').value.trim();if(!n){$('#e').textContent='Enter your name first.';return}
     lsSet('rw_name',n);$('#jn').disabled=true;
     try{await API.joinRoom(code,n);await route()}catch(e){$('#e').textContent=friendly(e);$('#jn').disabled=false}}}
 
+function renderPending(code){
+  $('#root').innerHTML=`<div class="card"><h2>Waiting for the host…</h2><p>Your request was sent. This page will open the game as soon as the host approves you. You can leave it open.</p></div>`;
+  clearInterval(S.pend);
+  S.pend=setInterval(async()=>{try{const m=await API.membership(code);
+    if(m.status==='approved'){clearInterval(S.pend);route()}else if(m.status==='declined'){clearInterval(S.pend);renderDeclined()}}catch(e){}},3000)}
+
+function renderDeclined(){$('#root').innerHTML=`<div class="card"><h2>Request declined</h2><p>The host didn’t accept your request to join this game.</p><a href="#/"><button>Back to start</button></a></div>`}
+
+/* host: join requests (stays visible on every screen) */
+function renderReqs(){
+  const el=$('#reqs');
+  if(!S.room||!isHost()||!S.pending.length){el.hidden=true;el.innerHTML='';el.dataset.sig='';return}
+  const full=S.members.length>=MAXP,sig=S.pending.map(p=>p.user_id+p.name).join()+full;
+  if(el.dataset.sig===sig)return;el.dataset.sig=sig;el.hidden=false;
+  el.innerHTML=`<div class="card"><details open><summary><b>${S.pending.length} join request${S.pending.length>1?'s':''}</b></summary>
+  ${full?'<p class="note">The game is full (6 players). Decline a request, or start without them.</p>':''}
+  ${S.pending.map(p=>`<div class="row sp"><span>${esc(p.name)}</span><span class="row" style="margin:0"><button class="pri sm" data-acc="${p.user_id}" ${full?'disabled':''}>Accept</button><button class="sm" data-dec="${p.user_id}">Decline</button></span></div>`).join('')}</details></div>`;
+  el.querySelectorAll('[data-acc]').forEach(b=>b.onclick=()=>decide(b.dataset.acc,true));
+  el.querySelectorAll('[data-dec]').forEach(b=>b.onclick=()=>decide(b.dataset.dec,false))}
+async function decide(uid,ok){try{await API.decide(S.room.id,uid,ok);await refresh();renderReqs()}catch(e){toast(friendly(e));refresh()}}
+
 /* Decide what to draw, and only redraw when something that matters changed. */
+function guessesFor(round){return S.guesses.filter(g=>g.game_no===S.room.game_no&&g.round===round)}
 function signature(){
   const r=S.room,base=[r.status,S.members.map(m=>m.user_id+m.name).join()];
-  if(r.status==='lobby')return JSON.stringify([base,r.rounds,r.start_view,S.filter,S.photos.map(p=>[p.id,p.enabled,p.taken_on,p.lat,p.lng,!!urlFor(p.path+'_t.jpg')])]);
-  const done=r.round>=r.deck.length,g=guessesFor(r.round);
-  return JSON.stringify([base,r.game_no,r.round,done,g.some(x=>x.user_id===S.uid),g.length>=S.members.length,done?S.guesses.length:0])}
+  if(r.status==='lobby')return JSON.stringify([base,r.rounds,r.start_view,r.used.length,S.filter,S.photos.map(p=>[p.id,p.enabled,p.taken_on,p.lat,p.lng,!!urlFor(p.path+'_t.jpg')])]);
+  const done=r.round>=r.deck.length,g=guessesFor(r.round),pl=r.players||[];
+  return JSON.stringify([base,r.game_no,r.round,r.round_started_at,done,g.some(x=>x.user_id===S.uid),g.length>=pl.length,done?S.guesses.length:0])}
 function paint(force){
-  if(!S.room)return;setHeader();
+  if(!S.room)return;setHeader();renderReqs();
   const sig=signature();if(!force&&sig===S.sig)return;S.sig=sig;
   if(S.room.status==='lobby')renderLobby();else renderGame()}
 
 /* ---------- lobby ---------- */
 function renderLobby(){
-  closeMaps();const r=S.room,ps=S.photos,ready=ps.filter(p=>playable(p)&&p.enabled),fix=ps.filter(p=>!playable(p));
+  closeMaps();clearTimer();const r=S.room,ps=S.photos,ready=readyPhotos(),host=isHost();
+  const fix=ps.filter(p=>!playable(p)&&p.owner===S.uid),fresh=ready.filter(p=>!r.used.includes(p.id)),replay=ready.length>0&&fresh.length===0;
+  const pool=replay?ready:fresh,n=Math.min(r.rounds,pool.length);
   const list=S.filter==='mine'?ps.filter(p=>p.owner===S.uid):S.filter==='fix'?fix:ps;
-  const partner=S.members.length<2;
   $('#root').innerHTML=`
-  <div class="card"><div class="row">${S.members.map((m,i)=>`<span class="who"><span class="dot" style="background:${COL[i]}"></span>${esc(m.name)}${m.user_id===S.uid?' (you)':''}</span>`).join('')}</div>
-  ${partner?`<p class="note">Waiting for your partner to join. Tap <b>Invite link</b> and send it to them.</p>`:''}</div>
+  <div class="card"><div class="row sp"><h3>Players ${S.members.length} of ${MAXP}</h3></div>
+  <div class="row">${S.members.map((m,i)=>`<span class="who"><span class="dot" style="background:${COL[i]}"></span>${esc(m.name)}${m.user_id===S.uid?' (you)':''}${m.user_id===r.created_by?' · host':''}</span>`).join('')}</div>
+  ${S.members.length<2?`<p class="note">Tap <b>Invite link</b> and send it to your friends. You’ll approve each person who asks to join.</p>`:''}</div>
   <div class="card"><div class="row sp"><h3>Photos</h3><button class="pri sm" id="add">Add photos</button></div>
-  <p class="note"><b>${ready.length}</b> ready to play${fix.length?` · <b>${fix.length}</b> need a date or place`:''}${ps.length-ready.length-fix.length?` · ${ps.length-ready.length-fix.length} turned off`:''}. Tap the circle to include or leave out a photo. Tap a photo to fix its date or place.</p>
+  <p class="note"><b>${ready.length}</b> ready to play${fix.length?` · <b>${fix.length}</b> of yours need a date or place`:''}. Tap the circle to include or leave out one of your photos. Tap a photo of yours to fix its date or place.</p>
   <p class="note">On iPhone, to keep locations: tap Add photos, then <b>Options</b> in the picker, and turn on <b>Location</b>.</p>
-  <div class="seg" role="tablist"><button data-f="all" class="${S.filter==='all'?'on':''}">All ${ps.length}</button><button data-f="mine" class="${S.filter==='mine'?'on':''}">Mine ${mine().length}</button><button data-f="fix" class="${S.filter==='fix'?'on':''}">Needs fixing ${fix.length}</button></div>
+  <div class="seg"><button data-f="all" class="${S.filter==='all'?'on':''}">All ${ps.length}</button><button data-f="mine" class="${S.filter==='mine'?'on':''}">Mine ${mine().length}</button><button data-f="fix" class="${S.filter==='fix'?'on':''}">Needs fixing ${fix.length}</button></div>
   <div class="row"><button class="sm" id="allm">Include all mine</button><button class="sm" id="nonem">Leave out all mine</button></div>
   <div class="grid">${list.map(tile).join('')||'<p class="note">Nothing here yet.</p>'}</div></div>
   <div class="card"><h3>Game settings</h3>
-  <label>Rounds<select id="rd">${[5,10,15,20,30].map(n=>`<option value="${n}" ${r.rounds===n?'selected':''}>${n}</option>`).join('')}</select></label>
-  <label>Where the map starts<select id="startview">${Object.entries(VIEWS).map(([k,v])=>`<option value="${k}" ${r.start_view===k?'selected':''}>${v.label}</option>`).join('')}</select></label>
-  <p class="note">Each round you both guess the date and drop a pin. Closer guesses score more, up to 10,000 per round.</p>
-  <button class="pri" id="go" style="width:100%" ${ready.length?'':'disabled'}>${ready.length?`Start game (${Math.min(r.rounds,ready.length)} round${Math.min(r.rounds,ready.length)>1?'s':''})`:'Add photos to start'}</button>
-  ${ready.length&&ready.length<r.rounds?`<p class="note">Only ${ready.length} photos are ready, so the game will be ${ready.length} rounds.</p>`:''}</div>`;
+  ${host?`<label>Rounds<select id="rd">${[5,10,15,20,30].map(x=>`<option value="${x}" ${r.rounds===x?'selected':''}>${x}</option>`).join('')}</select></label>
+  <label>Where the map starts<select id="startview">${Object.entries(VIEWS).map(([k,v])=>`<option value="${k}" ${r.start_view===k?'selected':''}>${v.label}</option>`).join('')}</select></label>`
+  :`<p class="note">${r.rounds} rounds · map starts at ${esc(view().label)}. The host can change these.</p>`}
+  <p class="note">Each round you get 1 minute to guess the date and drop a pin. Anyone who runs out of time scores 0 for that round. Up to 10,000 points per round.</p>
+  ${ready.length?`<p class="note">${fresh.length} photo${fresh.length===1?'':'s'} not played yet.${replay?' You’ve played every photo, so the next game starts over with all of them.':''}${!replay&&fresh.length<r.rounds?` Only ${fresh.length} are fresh, so this game will be ${fresh.length} round${fresh.length===1?'':'s'}.`:''}</p>`:''}
+  ${host?`<button class="pri" id="go" style="width:100%" ${ready.length?'':'disabled'}>${ready.length?(replay?`Replay all photos (${n} rounds)`:`Start game (${n} round${n===1?'':'s'})`):'Add photos to start'}</button>`
+  :`<p class="note"><b>Waiting for ${esc(hostName())} to start the game.</b></p>`}</div>
+  ${host?`<p class="note" style="text-align:center"><button class="sm danger" id="del">Delete this game and its photos</button></p>`:''}`;
   $('#add').onclick=()=>$('#picker').click();
   document.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{S.filter=b.dataset.f;paint(true)});
   $('#allm').onclick=()=>bulk(true);$('#nonem').onclick=()=>bulk(false);
-  $('#rd').onchange=e=>API.updateRoom(r.id,{rounds:+e.target.value}).then(refresh).catch(x=>toast(friendly(x)));
-  $('#startview').onchange=e=>API.updateRoom(r.id,{start_view:e.target.value}).then(refresh).catch(x=>toast(friendly(x)));
-  $('#go').onclick=startGame;
-  document.querySelectorAll('.tile').forEach(t=>{const id=t.dataset.id;
-    t.querySelector('.img').onclick=()=>openEditor(id);
-    const c=t.querySelector('.chk');c.onclick=()=>toggle(id)})}
+  if(host){const set=()=>API.setSettings(r.id,+$('#rd').value,$('#startview').value).then(refresh).catch(x=>toast(friendly(x)));
+    $('#rd').onchange=set;$('#startview').onchange=set;$('#go').onclick=()=>startGame(replay);$('#del').onclick=deleteGame}
+  document.querySelectorAll('.tile.own').forEach(t=>{const id=t.dataset.id;
+    t.querySelector('.img').onclick=()=>openEditor(id);t.querySelector('.chk').onclick=()=>toggle(id)})}
 
 function tile(p){
-  const ok=playable(p),on=ok&&p.enabled;
-  const bad=!p.taken_on&&p.lat==null?'Needs date and place':!p.taken_on?'Needs a date':p.lat==null?'Needs a place':'';
-  return`<div class="tile ${on?'':'off'}" data-id="${p.id}"><button class="img" aria-label="Edit photo"><img src="${esc(urlFor(p.path+'_t.jpg'))}" alt="" loading="lazy"></button>
-  <span class="own" style="background:${colorOf(p.owner)}"></span>${bad?`<span class="bad">${bad}</span>`:''}
-  <button class="chk ${on?'on':''}" ${ok?'':'disabled'} aria-label="${on?'Included':'Left out'}">${on?'✓':''}</button></div>`}
+  const ok=playable(p),on=ok&&p.enabled,own=p.owner===S.uid;
+  const bad=own&&!ok?(!p.taken_on&&p.lat==null?'Needs date and place':!p.taken_on?'Needs a date':'Needs a place'):'';
+  const dot=`<span class="own-dot" style="position:absolute;right:6px;top:6px;width:12px;height:12px;border-radius:50%;border:2px solid #fff;background:${colorOf(p.owner)}"></span>`;
+  return`<div class="tile ${own?'own':''} ${on?'':'off'}" data-id="${p.id}">
+  ${own?`<button class="img" aria-label="Edit photo"><img src="${esc(urlFor(p.path+'_t.jpg'))}" alt="" loading="lazy"></button>`:`<div class="img"><img src="${esc(urlFor(p.path+'_t.jpg'))}" alt="" loading="lazy"></div>`}
+  ${dot}${bad?`<span class="bad">${bad}</span>`:''}
+  ${own?`<button class="chk ${on?'on':''}" ${ok?'':'disabled'} aria-label="${on?'Included':'Left out'}">${on?'✓':''}</button>`:`<span class="chk ${on?'on':''}">${on?'✓':''}</span>`}</div>`}
 
 async function toggle(id){const p=S.photos.find(x=>x.id===id);if(!p)return;p.enabled=!p.enabled;paint(true);
   try{await API.updatePhoto(id,{enabled:p.enabled})}catch(e){toast(friendly(e));refresh()}}
@@ -184,31 +230,35 @@ async function bulk(v){const t=mine().filter(p=>p.enabled!==v&&(v?playable(p):tr
   if(!t.length)return;t.forEach(p=>p.enabled=v);paint(true);
   try{await Promise.all(t.map(p=>API.updatePhoto(p.id,{enabled:v})))}catch(e){toast(friendly(e));refresh()}}
 
-async function startGame(){
-  const r=S.room,pool=S.photos.filter(p=>playable(p)&&p.enabled);if(!pool.length)return;
+async function startGame(replay){
+  const r=S.room,ready=readyPhotos(),fresh=ready.filter(p=>!r.used.includes(p.id)),reset=replay||fresh.length===0,pool=reset?ready:fresh;
+  if(!pool.length)return;
   const deck=shuffle(pool).slice(0,Math.min(r.rounds,pool.length)).map(p=>p.id);
-  $('#go').disabled=true;
-  try{await API.updateRoom(r.id,{status:'playing',game_no:r.game_no+1,round:0,deck});S.draft=null;await refresh()}
-  catch(e){toast(friendly(e));$('#go').disabled=false}}
+  const b=$('#go')||$('#again');if(b)b.disabled=true;
+  try{await API.startGame(r.id,deck,reset);S.draft=null;await refresh();paint(true)}
+  catch(e){toast(friendly(e));if(b)b.disabled=false}}
 
-/* ---------- photo editor (date / place / delete) ---------- */
+async function deleteGame(){const b=$('#del');if(!b.dataset.s){b.dataset.s=1;b.textContent='Tap again to delete everything';return}
+  try{const paths=S.photos.flatMap(p=>[p.path+'.jpg',p.path+'_t.jpg']);await API.removeFiles(paths);const code=S.room.code;await API.deleteRoom(S.room.id);forget(code);location.hash='#/'}
+  catch(e){toast(friendly(e))}}
+
+/* ---------- photo editor (your own photos: date / place / delete) ---------- */
 function openEditor(id){
-  const p=S.photos.find(x=>x.id===id);if(!p)return;
-  const m=$('#modal');m.hidden=false;const own=p.owner===S.uid;let pt=p.lat!=null?{lat:p.lat,lng:p.lng}:null;
+  const p=S.photos.find(x=>x.id===id);if(!p||p.owner!==S.uid)return;
+  const m=$('#modal');m.hidden=false;let pt=p.lat!=null?{lat:p.lat,lng:p.lng}:null;
   m.innerHTML=`<div class="sheet"><img class="ph" src="${esc(urlFor(p.path+'_t.jpg'))}" alt="">
-  <p class="note">Added by ${esc(nameOf(p.owner))}</p>
   <label>Date taken<input type="date" id="ed" value="${esc(p.taken_on||'')}" max="${todayKey()}"></label>
   <p class="note" id="en">${pt?'Tap the map to move the pin.':'No place saved. Tap the map where this was taken.'}</p>
   <div id="emap" class="mapbox" style="height:300px;min-height:0"></div>
-  <div class="row"><button class="pri" id="sv">Save</button><button id="cn">Cancel</button>${own?'<button class="danger" id="dl">Delete photo</button>':''}</div></div>`;
+  <div class="row"><button class="pri" id="sv">Save</button><button id="cn">Cancel</button><button class="danger" id="dl">Delete photo</button></div></div>`;
   const v=pt?{c:[pt.lng,pt.lat],z:12}:view();
-  mmap=newMap('emap',v.c,v.z);let mk=pt?pin(mmap,[pt.lng,pt.lat],'#e11d74'):null;
-  mmap.on('click',e=>{pt={lat:+e.lngLat.lat.toFixed(5),lng:+e.lngLat.lng.toFixed(5)};if(mk)mk.setLngLat(e.lngLat);else mk=pin(mmap,e.lngLat,'#e11d74');$('#en').textContent='Place set. Press Save.'});
+  mmap=newMap('emap',v.c,v.z);let mk=pt?pin(mmap,[pt.lng,pt.lat],COL[0]):null;
+  mmap.on('click',e=>{pt={lat:+e.lngLat.lat.toFixed(5),lng:+e.lngLat.lng.toFixed(5)};if(mk)mk.setLngLat(e.lngLat);else mk=pin(mmap,e.lngLat,COL[0]);$('#en').textContent='Place set. Press Save.'});
   const close=()=>{m.hidden=true;m.innerHTML='';if(mmap){mmap.remove();mmap=null}};
   $('#cn').onclick=close;
   $('#sv').onclick=async()=>{const patch={taken_on:$('#ed').value||null,lat:pt?pt.lat:null,lng:pt?pt.lng:null};
     try{await API.updatePhoto(id,patch);close();await refresh();paint(true)}catch(e){toast(friendly(e))}};
-  if(own)$('#dl').onclick=async()=>{const b=$('#dl');if(!b.dataset.s){b.dataset.s=1;b.textContent='Tap again to delete';return}
+  $('#dl').onclick=async()=>{const b=$('#dl');if(!b.dataset.s){b.dataset.s=1;b.textContent='Tap again to delete';return}
     try{await API.deletePhoto(id);await API.removeFiles([p.path+'.jpg',p.path+'_t.jpg']);close();await refresh();paint(true)}catch(e){toast(friendly(e))}}}
 
 /* ---------- adding photos ---------- */
@@ -266,44 +316,63 @@ const pin=(m,ll,color)=>new maplibregl.Marker({color}).setLngLat(ll).addTo(m);
 function closeMaps(){if(gmap){gmap.remove();gmap=null}if(mmap){mmap.remove();mmap=null}}
 
 /* ---------- game ---------- */
-const guessesFor=round=>S.guesses.filter(g=>g.game_no===S.room.game_no&&g.round===round);
 function scoreGuess(photo,g){
-  const k=view().k,out={date:0,loc:0,off:null,km:null};
-  if(g.guess_date){out.off=daysOff(g.guess_date,photo.taken_on);out.date=sc(out.off,200)}
-  if(g.lat!=null){out.km=km(photo,g);out.loc=sc(out.km,k)}
+  const k=view().k,out={date:0,loc:0,off:null,km:null,none:!g||(!g.guess_date&&g.lat==null)};
+  if(g&&g.guess_date){out.off=daysOff(g.guess_date,photo.taken_on);out.date=sc(out.off,200)}
+  if(g&&g.lat!=null){out.km=km(photo,g);out.loc=sc(out.km,k)}
   out.total=out.date+out.loc;return out}
-function totals(upTo){ // revealed rounds only
-  const t={};S.members.forEach(m=>t[m.user_id]=0);
+function totals(upTo){
+  const t={};players().forEach(m=>t[m.user_id]=0);
   for(let i=0;i<upTo;i++){const ph=S.photos.find(p=>p.id===S.room.deck[i]);if(!ph)continue;
     guessesFor(i).forEach(g=>{if(t[g.user_id]!=null)t[g.user_id]+=scoreGuess(ph,g).total})}
   return t}
 function scoreboard(upTo){const t=totals(upTo);
-  return`<div class="score">${S.members.map((m,i)=>`<div class="${m.user_id===S.uid?'me':''}" style="--c:${COL[i]}">${esc(m.name)}<b>${(t[m.user_id]||0).toLocaleString()}</b></div>`).join('')}</div>`}
+  return`<div class="score">${players().map(m=>`<div class="${m.user_id===S.uid?'me':''}" style="--c:${colorOf(m.user_id)}">${esc(m.name)}<b>${(t[m.user_id]||0).toLocaleString()}</b></div>`).join('')}</div>`}
 const polaroid=url=>`<div class="pol"><img id="pimg" src="${esc(url)}" alt="Photo to guess"></div>`;
+function lightbox(){const i=$('#pimg');if(!i)return;i.onclick=()=>{const l=$('#lightbox');l.hidden=false;l.innerHTML=`<img src="${esc(i.src)}" alt="">`;l.onclick=()=>{l.hidden=true;l.innerHTML=''}}}
+function preloadNext(){const r=S.room,nx=S.photos.find(p=>p.id===r.deck[r.round+1]);if(nx&&urlFor(nx.path+'.jpg')){const i=new Image();i.src=urlFor(nx.path+'.jpg')}}
+
+/* the 60 second round timer; the server decides when a round is really over */
+function clearTimer(){clearInterval(T.iv);T.iv=null}
+function startTimer(mode){
+  clearTimer();T.sent=false;const key=S.room.game_no+':'+S.room.round;
+  const tick=()=>{
+    if(!S.room||S.room.game_no+':'+S.room.round!==key){clearTimer();return}
+    const left=Math.max(0,deadline()-serverNow()),sec=Math.ceil(left/1000),bar=$('#tbar'),txt=$('#ttxt');
+    if(bar){bar.style.width=(left/ROUND_MS*100)+'%';bar.parentElement.classList.toggle('low',sec<=10)}
+    if(txt)txt.textContent=left>0?`${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')}`:'Time’s up…';
+    if(left<=0&&!T.sent&&mode==='guess'){T.sent=true;autoSubmit()}
+    if(serverNow()>=deadline()+Math.min(5000,ROUND_MS/4)&&Date.now()-T.lastClose>2500){T.lastClose=Date.now();API.closeRound(S.room.id).then(()=>refresh()).catch(()=>{})}};
+  T.iv=setInterval(tick,250);tick()}
+async function autoSubmit(){const d=S.draft,r=S.room;
+  if(!d||(!d.date&&!d.pt))return; // nothing entered: the server records 0 points
+  try{await API.submitGuess(r.id,d.date||null,d.pt?+d.pt.lat.toFixed(6):null,d.pt?+d.pt.lng.toFixed(6):null);await refresh()}catch(e){console.warn(e)}}
 
 function renderGame(){
-  closeMaps();untoast();const r=S.room;
+  closeMaps();clearTimer();untoast();const r=S.room;
   if(r.round>=r.deck.length)return renderFinal();
-  const ph=S.photos.find(p=>p.id===r.deck[r.round]);
+  const ph=S.photos.find(p=>p.id===r.deck[r.round]),pl=players();
   if(!ph){$('#root').innerHTML=`${scoreboard(r.round)}<div class="card"><p>This photo was removed.</p><button class="pri" id="nx">Skip to next round</button></div>`;$('#nx').onclick=()=>nextRound();return}
-  const gs=guessesFor(r.round),mineG=gs.find(g=>g.user_id===S.uid),all=gs.length>=S.members.length;
-  if(all)return renderReveal(ph,gs);
-  if(mineG)return renderWaiting(ph);
+  if(!pl.some(m=>m.user_id===S.uid)){$('#root').innerHTML=`<div class="card"><h2>Game in progress</h2><p>You joined after this game started. You’ll play in the next one. Round ${r.round+1} of ${r.deck.length} is on.</p></div>`;return}
+  const gs=guessesFor(r.round);
+  if(gs.length>=pl.length)return renderReveal(ph,gs,pl);
+  preloadNext();
+  if(gs.some(g=>g.user_id===S.uid))return renderWaiting(ph,pl,gs);
   renderGuess(ph)}
 
-function lightbox(){const i=$('#pimg');if(!i)return;i.onclick=()=>{const l=$('#lightbox');l.hidden=false;l.innerHTML=`<img src="${esc(i.src)}" alt="">`;l.onclick=()=>{l.hidden=true;l.innerHTML=''}}}
+const timerHtml='<div class="timer"><div id="tbar"></div><span id="ttxt"></span></div>';
 
 function renderGuess(ph){
   const r=S.room,v=view();
   if(!S.draft||S.draft.game!==r.game_no||S.draft.round!==r.round)S.draft={game:r.game_no,round:r.round,date:'',pt:null};
   const d=S.draft;
-  $('#root').innerHTML=`${scoreboard(r.round)}${polaroid(urlFor(ph.path+'.jpg'))}
+  $('#root').innerHTML=`${scoreboard(r.round)}${timerHtml}${polaroid(urlFor(ph.path+'.jpg'))}
   <h2>Round ${r.round+1} of ${r.deck.length}</h2>
   <label>When was this taken?<input type="date" id="dt" max="${todayKey()}" value="${esc(d.date)}"></label>
   <p class="note">Where was this? Drag and zoom the map, then tap to drop your pin.</p>
   <div id="gmap" class="mapbox"></div><p id="merr" class="err note" hidden>The map couldn’t load. Check your connection and reload.</p>
   <button class="pri" id="sub" style="width:100%" disabled>Lock in guess</button>`;
-  lightbox();
+  lightbox();startTimer('guess');
   const upd=()=>{$('#sub').disabled=!(d.date&&d.pt)};
   $('#dt').oninput=e=>{d.date=e.target.value;upd()};
   gmap=newMap('gmap',d.pt?[d.pt.lng,d.pt.lat]:v.c,d.pt?Math.max(v.z,8):v.z);let mk=d.pt?pin(gmap,[d.pt.lng,d.pt.lat],colorOf(S.uid)):null;
@@ -311,44 +380,60 @@ function renderGuess(ph){
   gmap.on('click',e=>{d.pt={lat:e.lngLat.lat,lng:e.lngLat.lng};if(mk)mk.setLngLat(e.lngLat);else mk=pin(gmap,e.lngLat,colorOf(S.uid));upd()});
   upd();
   $('#sub').onclick=async()=>{$('#sub').disabled=true;
-    try{await API.addGuess({room_id:r.id,game_no:r.game_no,round:r.round,user_id:S.uid,guess_date:d.date,lat:+d.pt.lat.toFixed(6),lng:+d.pt.lng.toFixed(6)});S.draft=null;await refresh();paint(true)}
+    try{const res=await API.submitGuess(r.id,d.date,+d.pt.lat.toFixed(6),+d.pt.lng.toFixed(6));
+      if(res==='late')toast('Too late. Time ran out for this round.');
+      S.draft=null;await refresh();paint(true)}
     catch(e){toast(friendly(e));$('#sub').disabled=false}}}
 
-function renderWaiting(ph){
-  const r=S.room,waiting=S.members.filter(m=>!guessesFor(r.round).some(g=>g.user_id===m.user_id));
-  $('#root').innerHTML=`${scoreboard(r.round)}${polaroid(urlFor(ph.path+'.jpg'))}
-  <div class="card"><h2>Locked in</h2><p>Waiting for ${esc(waiting.map(m=>m.name).join(', ')||'your partner')} to guess…</p>
-  ${S.members.length<2?'<p class="note">Your partner hasn’t joined yet. Send them the invite link.</p>':''}</div>`;lightbox()}
+function renderWaiting(ph,pl,gs){
+  const r=S.room,waiting=pl.filter(m=>!gs.some(g=>g.user_id===m.user_id));
+  $('#root').innerHTML=`${scoreboard(r.round)}${timerHtml}${polaroid(urlFor(ph.path+'.jpg'))}
+  <div class="card"><h2>Locked in</h2><p>Waiting for ${esc(waiting.map(m=>m.name).join(', '))}…</p>
+  <p class="note">Anyone who runs out of time scores 0 for this round.</p></div>`;lightbox();startTimer('wait')}
 
-function renderReveal(ph,gs){
-  const r=S.room,k=view().k;
-  const rs=S.members.map(m=>{const g=gs.find(x=>x.user_id===m.user_id);return g?{m,g,s:scoreGuess(ph,g)}:null}).filter(Boolean);
-  const last=r.round+1>=r.deck.length;
+function renderReveal(ph,gs,pl){
+  const r=S.room,host=isHost(),last=r.round+1>=r.deck.length;
+  const rs=pl.map(m=>{const g=gs.find(x=>x.user_id===m.user_id);return{m,g,s:scoreGuess(ph,g)}}).sort((a,b)=>b.s.total-a.s.total);
+  const key=r.game_no+':'+r.round;if(S.revealKey!==key){S.revealKey=key;S.revealAt=Date.now()}
   $('#root').innerHTML=`${scoreboard(r.round+1)}${polaroid(urlFor(ph.path+'.jpg'))}
   <p class="ans">${esc(fmtDate(ph.taken_on))}</p><div id="gmap" class="mapbox"></div>
-  <p class="note"><span class="who"><span class="dot" style="background:#12a15b"></span>Real spot</span>${rs.map(x=>`<span class="who"><span class="dot" style="background:${colorOf(x.m.user_id)}"></span>${esc(x.m.name)}</span>`).join('')}</p>
-  <div class="res">${rs.map(x=>`<div class="card" style="border-left-color:${colorOf(x.m.user_id)}"><b>${esc(x.m.name)}: ${x.s.total.toLocaleString()} points</b><br>${mi(x.s.km)} miles away · ${x.s.loc.toLocaleString()}<br>Off by ${human(x.s.off)} · ${x.s.date.toLocaleString()}</div>`).join('')}</div>
-  <button class="pri" id="nx" style="width:100%">${last?'See final score':'Next round'}</button>`;
+  <p class="note"><span class="who"><span class="dot" style="background:${TRUTH}"></span>Real spot</span>${rs.map(x=>`<span class="who"><span class="dot" style="background:${colorOf(x.m.user_id)}"></span>${esc(x.m.name)}</span>`).join('')}</p>
+  <div class="res">${rs.map(x=>`<div class="card" style="border-left-color:${colorOf(x.m.user_id)}"><b>${esc(x.m.name)}: ${x.s.total.toLocaleString()} points</b>${x.s.none?'<br>No guess (ran out of time)':`<br>${x.s.km==null?'No pin':mi(x.s.km)+' miles away'} · ${x.s.loc.toLocaleString()}<br>${x.s.off==null?'No date':'Off by '+human(x.s.off)} · ${x.s.date.toLocaleString()}`}</div>`).join('')}</div>
+  <button class="pri" id="nx" style="width:100%" ${host?'':'disabled'}>${last?'See final results':'Next round'}</button><p class="note" id="nxn"></p>`;
   lightbox();
-  const t=[ph.lng,ph.lat];gmap=newMap('gmap',t,11);pin(gmap,t,'#12a15b');
-  rs.forEach(x=>pin(gmap,[x.g.lng,x.g.lat],colorOf(x.m.user_id)));
-  gmap.on('load',()=>{gmap.addSource('ln',{type:'geojson',data:{type:'FeatureCollection',features:rs.map(x=>({type:'Feature',properties:{c:colorOf(x.m.user_id)},geometry:{type:'LineString',coordinates:[[x.g.lng,x.g.lat],t]}}))}});
+  const t=[ph.lng,ph.lat];gmap=newMap('gmap',t,11);pin(gmap,t,TRUTH);
+  const withPin=rs.filter(x=>x.g&&x.g.lat!=null);
+  withPin.forEach(x=>pin(gmap,[x.g.lng,x.g.lat],colorOf(x.m.user_id)));
+  gmap.on('load',()=>{gmap.addSource('ln',{type:'geojson',data:{type:'FeatureCollection',features:withPin.map(x=>({type:'Feature',properties:{c:colorOf(x.m.user_id)},geometry:{type:'LineString',coordinates:[[x.g.lng,x.g.lat],t]}}))}});
     gmap.addLayer({id:'ln',type:'line',source:'ln',paint:{'line-color':['get','c'],'line-width':3,'line-dasharray':[2,2]}})});
-  gmap.fitBounds(rs.reduce((b,x)=>b.extend([x.g.lng,x.g.lat]),new maplibregl.LngLatBounds(t,t)),{padding:70,maxZoom:15,duration:0});
-  $('#nx').onclick=()=>nextRound()}
+  gmap.fitBounds(withPin.reduce((b,x)=>b.extend([x.g.lng,x.g.lat]),new maplibregl.LngLatBounds(t,t)),{padding:70,maxZoom:15,duration:0});
+  $('#nx').onclick=()=>nextRound();
+  if(!host){ // if the host wanders off, anyone can continue after 30 seconds
+    const upd=()=>{const left=Math.ceil((S.revealAt+30000-Date.now())/1000),b=$('#nx'),n=$('#nxn');if(!b)return;
+      if(left>0){b.disabled=true;n.textContent=`Waiting for ${hostName()} to continue…`}else{b.disabled=false;n.textContent=''}};
+    clearTimer();T.iv=setInterval(upd,1000);upd()}}
 
-async function nextRound(){const r=S.room;$('#nx')&&($('#nx').disabled=true);
-  try{await API.updateRoom(r.id,{round:r.round+1},r.round);await refresh();paint(true)}catch(e){toast(friendly(e));$('#nx')&&($('#nx').disabled=false)}}
+async function nextRound(){const r=S.room,b=$('#nx');if(b)b.disabled=true;
+  try{await API.nextRound(r.id,r.round);await refresh();paint(true)}catch(e){toast(friendly(e));if(b)b.disabled=false}}
 
 function renderFinal(){
-  const r=S.room,t=totals(r.deck.length),arr=S.members.map((m,i)=>({m,i,s:t[m.user_id]||0})).sort((a,b)=>b.s-a.s);
-  const tie=arr.length>1&&arr[0].s===arr[1].s;
-  $('#root').innerHTML=`<div class="card"><h2>${tie?'It’s a tie':esc(arr[0].m.name)+' wins'}</h2>
-  <div class="res">${arr.map(x=>`<div class="card" style="border-left-color:${COL[x.i]}"><b>${esc(x.m.name)}</b>: ${x.s.toLocaleString()} points</div>`).join('')}</div>
-  <div class="row"><button class="pri" id="again">Play again</button><button id="lobby">Back to photos</button></div></div>`;
-  $('#again').onclick=async()=>{const pool=S.photos.filter(p=>playable(p)&&p.enabled);const deck=shuffle(pool).slice(0,Math.min(r.rounds,pool.length)).map(p=>p.id);
-    try{await API.updateRoom(r.id,{status:'playing',game_no:r.game_no+1,round:0,deck});S.draft=null;await refresh();paint(true)}catch(e){toast(friendly(e))}};
-  $('#lobby').onclick=async()=>{try{await API.updateRoom(r.id,{status:'lobby'});await refresh();paint(true)}catch(e){toast(friendly(e))}}}
+  closeMaps();const r=S.room,host=isHost(),pl=players(),t=totals(r.deck.length);
+  if(!pl.some(m=>m.user_id===S.uid)){$('#root').innerHTML='<div class="card"><h2>Game over</h2><p>That game has finished. The host can start another one.</p></div>';return}
+  const arr=pl.map(m=>({m,s:t[m.user_id]||0})).sort((a,b)=>b.s-a.s);
+  let rank=0,prev=null;arr.forEach((x,i)=>{if(x.s!==prev){rank=i+1;prev=x.s}x.rank=rank});
+  const top=arr.filter(x=>x.rank===1),winner=top.length>1?`${top.map(x=>esc(x.m.name)).join(' and ')} tie for the win`:`${esc(top[0].m.name)} wins`;
+  const photos=r.deck.map(id=>S.photos.find(p=>p.id===id));
+  const ready=readyPhotos(),fresh=ready.filter(p=>!r.used.includes(p.id)),replay=ready.length>0&&fresh.length===0;
+  $('#root').innerHTML=`<div class="card"><h2>${winner}</h2>
+  ${arr.map(x=>`<div class="rank ${x.rank===1?'first':''}" style="border-left-color:${colorOf(x.m.user_id)}"><span class="n">${ord(x.rank)}</span><span>${esc(x.m.name)}${x.m.user_id===S.uid?' (you)':''}</span><span class="pts">${x.s.toLocaleString()}</span></div>`).join('')}</div>
+  <div class="card"><h3>Round by round</h3><div class="tw"><table><thead><tr><th>Photo</th>${arr.map(x=>`<th style="color:${colorOf(x.m.user_id)}">${esc(x.m.name)}</th>`).join('')}</tr></thead><tbody>
+  ${photos.map((ph,i)=>`<tr><td>${ph?`<img src="${esc(urlFor(ph.path+'_t.jpg'))}" alt="Round ${i+1}">`:'removed'}</td>${arr.map(x=>{const g=guessesFor(i).find(y=>y.user_id===x.m.user_id);return`<td>${ph&&g?scoreGuess(ph,g).total.toLocaleString():'–'}</td>`}).join('')}</tr>`).join('')}
+  </tbody></table></div></div>
+  ${host?`<div class="row"><button class="pri" id="again" ${ready.length?'':'disabled'}>${replay?'Replay all photos':'Play again with new photos'}</button><button id="lobby">Back to photos</button></div>
+  <p class="note">${replay?'You’ve played every photo. Replaying starts over with all of them.':`${fresh.length} photo${fresh.length===1?'':'s'} not played yet.`}</p>`
+  :`<p class="note">Waiting for ${esc(hostName())} to start another game.</p>`}`;
+  if(host){$('#again').onclick=()=>startGame(replay);
+    $('#lobby').onclick=async()=>{try{await API.endGame(r.id);await refresh();paint(true)}catch(e){toast(friendly(e))}}}}
 
 /* ---------- start ---------- */
 (async function boot(){

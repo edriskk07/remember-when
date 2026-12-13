@@ -39,9 +39,6 @@ label{display:block;margin:12px 0;font-size:.92rem;color:var(--mut)}
 .pol{background:#fff;padding:10px 10px 14px;border-radius:2px;box-shadow:0 5px 16px rgba(20,10,40,.2);transform:rotate(-.8deg);margin:14px 0}
 .pol img{width:100%;max-height:46dvh;max-height:46vh;object-fit:contain;display:block;margin:0 auto;cursor:zoom-in}
 .mapbox{height:52dvh;height:52vh;min-height:320px;border-radius:12px;overflow:hidden;border:1px solid var(--line);margin:10px 0}
-.score{display:flex;gap:10px}.score div{flex:1;text-align:center;padding:6px 8px;border:1px solid var(--line);border-radius:12px;background:var(--card);font-size:.9rem}
-.score .me{box-shadow:inset 0 -3px 0 var(--c)}
-.score b{font:600 1.4rem Fraunces,serif;display:block;line-height:1.2}
 .ans{font-weight:600;font-size:1.1rem;margin:10px 0}
 .res{display:grid;gap:8px;margin:10px 0}.res .card{margin:0;border-left-width:6px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px;margin-top:10px}
@@ -62,12 +59,27 @@ label{display:block;margin:12px 0;font-size:.92rem;color:var(--mut)}
 .lb{display:flex;align-items:center;justify-content:center;padding:0;background:#000}.lb img{max-width:100%;max-height:100%;object-fit:contain}
 #toast{position:fixed;left:12px;right:12px;bottom:max(12px,env(safe-area-inset-bottom));max-width:520px;margin:0 auto;background:#1d1b2e;color:#fff;border-radius:12px;padding:12px 14px;z-index:30;font-size:.92rem;display:flex;gap:10px;align-items:center;justify-content:space-between}
 #toast button{background:none;color:#fff;border-color:#ffffff55;min-height:32px;padding:4px 10px}
+.score{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:8px}.score div{text-align:center;padding:6px 8px;border:1px solid var(--line);border-radius:12px;background:var(--card);font-size:.85rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.score .me{box-shadow:inset 0 -3px 0 var(--c)}
+.score b{font:600 1.3rem Fraunces,serif;display:block;line-height:1.2}
+.timer{position:relative;height:30px;border-radius:99px;background:var(--line);overflow:hidden;margin:10px 0}
+.timer #tbar{position:absolute;inset:0 auto 0 0;background:var(--acc);width:100%;transition:width .25s linear}
+.timer.low #tbar{background:var(--bad)}
+.timer #ttxt{position:absolute;inset:0;display:grid;place-items:center;font-weight:600;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.5)}
+#reqs{max-width:760px;margin:0 auto;padding:0 16px}#reqs .card{margin:4px 0 0;border-color:var(--acc)}#reqs summary{cursor:pointer}
+.rank{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--line);border-left-width:6px;border-radius:12px;background:var(--card);margin:8px 0}
+.rank .n{font:600 1.4rem Fraunces,serif;min-width:2.4rem}.rank .pts{margin-left:auto;font-weight:600}
+.rank.first{background:color-mix(in srgb,var(--acc) 12%,var(--card))}
+.tw{overflow-x:auto;margin-top:8px}table{border-collapse:collapse;width:100%;font-size:.85rem}th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th:first-child,td:first-child{text-align:left}
+td img{width:44px;height:44px;object-fit:cover;border-radius:6px;display:block}
+.tile div.img{position:absolute;inset:0}.tile span.chk{display:grid;place-items:center;position:absolute;left:6px;top:6px;width:30px;height:30px;border-radius:50%;background:rgba(255,255,255,.9);border:2px solid #fff;color:#fff;font-weight:700}.tile span.chk.on{background:var(--ok)}
 [hidden]{display:none!important}
 .maplibregl-ctrl-top-right{top:6px}
 </style>
 </head>
 <body>
 <header><h1><a href="#/">Remember When</a></h1><div id="hdr"></div></header>
+<div id="reqs" hidden></div>
 <main id="root"><p class="note">Loading…</p></main>
 <div id="modal" class="ov" hidden></div>
 <div id="lightbox" class="ov lb" hidden></div>
