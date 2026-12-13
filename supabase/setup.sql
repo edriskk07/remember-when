@@ -10,6 +10,7 @@ create table public.rooms (
   status            text not null default 'lobby' check (status in ('lobby','playing')),
   start_view        text not null default 'ne' check (start_view in ('ne','us','world')),
   rounds            int  not null default 10 check (rounds between 1 and 100),
+  round_secs        int  not null default 60 check (round_secs between 30 and 180 and round_secs % 15 = 0),
   game_no           int  not null default 0,
   round             int  not null default 0,
   deck              uuid[] not null default '{}',
@@ -141,11 +142,13 @@ begin
   end if;
 end $$;
 
-create or replace function public.set_settings(p_room uuid, p_rounds int, p_view text)
+create or replace function public.set_settings(p_room uuid, p_rounds int, p_view text, p_secs int default 60)
 returns void language plpgsql security definer set search_path = public as $$
 begin
   if not public.is_host(p_room) then raise exception 'host_only'; end if;
-  update public.rooms set rounds = p_rounds, start_view = p_view where id = p_room;
+  if p_rounds < 1 or p_rounds > 100 then raise exception 'bad_rounds'; end if;
+  if p_secs < 30 or p_secs > 180 or p_secs % 15 <> 0 then raise exception 'bad_time'; end if;
+  update public.rooms set rounds = p_rounds, start_view = p_view, round_secs = p_secs where id = p_room;
 end $$;
 
 -- p_reset = true starts a new cycle through every photo again
@@ -184,7 +187,7 @@ begin
   update public.rooms set status = 'lobby' where id = p_room;
 end $$;
 
--- accepted for 64 seconds after a round starts (60 shown on screen plus a little grace)
+-- accepted until the round time plus 4 seconds of grace
 create or replace function public.submit_guess(p_room uuid, p_date date, p_lat double precision, p_lng double precision)
 returns text language plpgsql security definer set search_path = public as $$
 declare r public.rooms; n int;
@@ -193,7 +196,7 @@ begin
   if not found or not public.is_member(p_room) then raise exception 'not_member'; end if;
   if r.status <> 'playing' or r.round >= coalesce(array_length(r.deck, 1), 0) then return 'closed'; end if;
   if not (auth.uid() = any(r.players)) then raise exception 'not_player'; end if;
-  if now() > r.round_started_at + interval '64 seconds' then return 'late'; end if;
+  if now() > r.round_started_at + make_interval(secs => r.round_secs + 4) then return 'late'; end if;
   if p_date is not null and p_date > current_date + 1 then raise exception 'bad_date'; end if;
   insert into public.guesses (room_id, game_no, round, user_id, guess_date, lat, lng)
     values (p_room, r.game_no, r.round, auth.uid(), p_date, p_lat, p_lng)
@@ -210,7 +213,7 @@ begin
   select * into r from public.rooms where id = p_room;
   if not found or not public.is_member(p_room) then raise exception 'not_member'; end if;
   if r.status <> 'playing' or r.round >= coalesce(array_length(r.deck, 1), 0) then return 0; end if;
-  if now() < r.round_started_at + interval '65 seconds' then return -1; end if;
+  if now() < r.round_started_at + make_interval(secs => r.round_secs + 5) then return -1; end if;
   insert into public.guesses (room_id, game_no, round, user_id)
     select p_room, r.game_no, r.round, u from unnest(r.players) u
     on conflict do nothing;
@@ -227,14 +230,14 @@ end $$;
 
 revoke all on function
   public.server_now(), public.create_room(text), public.join_room(text, text), public.my_membership(text),
-  public.decide_member(uuid, uuid, boolean), public.set_settings(uuid, int, text),
+  public.decide_member(uuid, uuid, boolean), public.set_settings(uuid, int, text, int),
   public.start_game(uuid, uuid[], boolean), public.next_round(uuid, int), public.end_game(uuid),
   public.submit_guess(uuid, date, double precision, double precision), public.close_round(uuid),
   public.delete_room(uuid), public.is_member(uuid), public.has_guessed(uuid, int, int), public.is_host(uuid)
   from public, anon;
 grant execute on function
   public.server_now(), public.create_room(text), public.join_room(text, text), public.my_membership(text),
-  public.decide_member(uuid, uuid, boolean), public.set_settings(uuid, int, text),
+  public.decide_member(uuid, uuid, boolean), public.set_settings(uuid, int, text, int),
   public.start_game(uuid, uuid[], boolean), public.next_round(uuid, int), public.end_game(uuid),
   public.submit_guess(uuid, date, double precision, double precision), public.close_round(uuid),
   public.delete_room(uuid), public.is_member(uuid), public.has_guessed(uuid, int, int), public.is_host(uuid)

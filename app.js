@@ -3,7 +3,9 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const STYLE='https://tiles.openfreemap.org/styles/liberty';
 const COL=['#e11d74','#2b7bff','#e8a300','#0ca678','#7048e8','#15aabf'];
-const TRUTH='#111827',MAXP=6,ROUND_MS=window.RW_ROUND_MS||60000;
+const TRUTH='#111827',MAXP=6;
+const roundMs=()=>window.RW_ROUND_MS||((S.room&&S.room.round_secs)||60)*1000;
+const fmtSecs=n=>n<60?n+' seconds':(n%60?Math.floor(n/60)+' min '+n%60+' sec':(n/60)+' minute'+(n===60?'':'s'));
 const VIEWS={ne:{c:[-75.6,39.9],z:6.2,k:250,label:'Northeast US'},us:{c:[-98.5,39.5],z:3.3,k:800,label:'Whole USA'},world:{c:[0,20],z:1.3,k:2500,label:'Whole world'}};
 const S={uid:null,room:null,members:[],pending:[],photos:[],guesses:[],urls:{},filter:'all',draft:null,sig:'',unsub:null,poll:null,clock:null,pend:null,offset:0,revealKey:'',revealAt:0};
 const T={iv:null,sent:false,lastClose:0};
@@ -35,7 +37,7 @@ const mine=()=>S.photos.filter(p=>p.owner===S.uid);
 const players=()=>(S.room.players||[]).map(id=>S.members.find(m=>m.user_id===id)).filter(Boolean);
 const readyPhotos=()=>S.photos.filter(p=>playable(p)&&p.enabled);
 const serverNow=()=>Date.now()+S.offset;
-const deadline=()=>Date.parse(S.room.round_started_at)+ROUND_MS;
+const deadline=()=>Date.parse(S.room.round_started_at)+roundMs();
 
 function toast(msg,opts={}){const t=$('#toast');t.hidden=false;t.innerHTML=`<span>${esc(msg)}</span>${opts.keep?'':'<button id="tx">OK</button>'}`;if(!opts.keep){$('#tx').onclick=()=>{t.hidden=true}}
   clearTimeout(toast.t);const ms=opts.keep?0:(opts.ms||9000);if(ms)toast.t=setTimeout(()=>{t.hidden=true},ms)}
@@ -44,6 +46,7 @@ const untoast=()=>{$('#toast').hidden=true};
 function friendly(e){const m=(e&&e.message)||String(e);
   if(/room_full/.test(m))return'That game is full (6 players is the maximum).';
   if(/room_not_found/.test(m))return'No game found with that code.';
+  if(/round_secs|set_settings|schema cache/i.test(m))return'The database needs the v3 update. In Supabase, run supabase/update-v3.sql in the SQL Editor.';
   if(/host_only/.test(m))return'Only the host can do that.';
   if(/not_player/.test(m))return'You joined after this game started. You’ll be in the next one.';
   if(/name_required/.test(m))return'Enter your name first.';
@@ -174,7 +177,7 @@ async function decide(uid,ok){try{await API.decide(S.room.id,uid,ok);await refre
 function guessesFor(round){return S.guesses.filter(g=>g.game_no===S.room.game_no&&g.round===round)}
 function signature(){
   const r=S.room,base=[r.status,S.members.map(m=>m.user_id+m.name).join()];
-  if(r.status==='lobby')return JSON.stringify([base,r.rounds,r.start_view,r.used.length,S.filter,S.photos.map(p=>[p.id,p.enabled,p.taken_on,p.lat,p.lng,!!urlFor(p.path+'_t.jpg')])]);
+  if(r.status==='lobby')return JSON.stringify([base,r.rounds,r.round_secs,r.start_view,r.used.length,S.filter,S.photos.map(p=>[p.id,p.enabled,p.taken_on,p.lat,p.lng,!!urlFor(p.path+'_t.jpg')])]);
   const done=r.round>=r.deck.length,g=guessesFor(r.round),pl=r.players||[];
   return JSON.stringify([base,r.game_no,r.round,r.round_started_at,done,g.some(x=>x.user_id===S.uid),g.length>=pl.length,done?S.guesses.length:0])}
 function paint(force){
@@ -199,10 +202,11 @@ function renderLobby(){
   <div class="row"><button class="sm" id="allm">Include all mine</button><button class="sm" id="nonem">Leave out all mine</button></div>
   <div class="grid">${list.map(tile).join('')||'<p class="note">Nothing here yet.</p>'}</div></div>
   <div class="card"><h3>Game settings</h3>
-  ${host?`<label>Rounds<select id="rd">${[5,10,15,20,30].map(x=>`<option value="${x}" ${r.rounds===x?'selected':''}>${x}</option>`).join('')}</select></label>
+  ${host?`<label>Rounds<input type="number" id="rd" min="1" max="100" step="1" inputmode="numeric" value="${r.rounds}"></label>
+  <label>Time per round<select id="rs">${Array.from({length:11},(_,k)=>30+15*k).map(x=>`<option value="${x}" ${(r.round_secs||60)===x?'selected':''}>${fmtSecs(x)}</option>`).join('')}</select></label>
   <label>Where the map starts<select id="startview">${Object.entries(VIEWS).map(([k,v])=>`<option value="${k}" ${r.start_view===k?'selected':''}>${v.label}</option>`).join('')}</select></label>`
-  :`<p class="note">${r.rounds} rounds · map starts at ${esc(view().label)}. The host can change these.</p>`}
-  <p class="note">Each round you get 1 minute to guess the date and drop a pin. Anyone who runs out of time scores 0 for that round. Up to 10,000 points per round.</p>
+  :`<p class="note">${r.rounds} round${r.rounds===1?'':'s'} · ${fmtSecs(r.round_secs||60)} each · map starts at ${esc(view().label)}. The host can change these.</p>`}
+  <p class="note">Each round you get ${fmtSecs(r.round_secs||60)} to guess the date and drop a pin. Anyone who runs out of time scores 0 for that round. Up to 10,000 points per round.</p>
   ${ready.length?`<p class="note">${fresh.length} photo${fresh.length===1?'':'s'} not played yet.${replay?' You’ve played every photo, so the next game starts over with all of them.':''}${!replay&&fresh.length<r.rounds?` Only ${fresh.length} are fresh, so this game will be ${fresh.length} round${fresh.length===1?'':'s'}.`:''}</p>`:''}
   ${host?`<button class="pri" id="go" style="width:100%" ${ready.length?'':'disabled'}>${ready.length?(replay?`Replay all photos (${n} rounds)`:`Start game (${n} round${n===1?'':'s'})`):'Add photos to start'}</button>`
   :`<p class="note"><b>Waiting for ${esc(hostName())} to start the game.</b></p>`}</div>
@@ -210,8 +214,9 @@ function renderLobby(){
   $('#add').onclick=()=>$('#picker').click();
   document.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{S.filter=b.dataset.f;paint(true)});
   $('#allm').onclick=()=>bulk(true);$('#nonem').onclick=()=>bulk(false);
-  if(host){const set=()=>API.setSettings(r.id,+$('#rd').value,$('#startview').value).then(refresh).catch(x=>toast(friendly(x)));
-    $('#rd').onchange=set;$('#startview').onchange=set;$('#go').onclick=()=>startGame(replay);$('#del').onclick=deleteGame}
+  if(host){const set=()=>{let n=Math.round(+$('#rd').value);if(!(n>=1))n=1;if(n>100)n=100;$('#rd').value=n;
+      return API.setSettings(r.id,n,$('#startview').value,+$('#rs').value).then(refresh).catch(x=>toast(friendly(x)))};
+    $('#rd').onchange=set;$('#rs').onchange=set;$('#startview').onchange=set;$('#go').onclick=()=>startGame(replay);$('#del').onclick=deleteGame}
   document.querySelectorAll('.tile.own').forEach(t=>{const id=t.dataset.id;
     t.querySelector('.img').onclick=()=>openEditor(id);t.querySelector('.chk').onclick=()=>toggle(id)})}
 
@@ -253,11 +258,15 @@ function dateField(id,label,iso){
 /* onChange gets an ISO date (YYYY-MM-DD) when the date is complete and valid, otherwise '' */
 function bindDate(id,onChange){
   const t=$('#'+id),p=$('#'+id+'p'),e=$('#'+id+'e');
-  t.oninput=()=>{const dg=t.value.replace(/\D/g,'').slice(0,8);
-    const v=dg.length>4?dg.slice(0,2)+'/'+dg.slice(2,4)+'/'+dg.slice(4):dg.length>2?dg.slice(0,2)+'/'+dg.slice(2):dg;
-    t.value=v;const iso=v.length===10?usToIso(v):'',bad=v.length===10&&!iso;
+  let prev=t.value;
+  t.oninput=()=>{let v=t.value.replace(/[^0-9\/]/g,'').slice(0,10);
+    if(v.length>prev.length){ // only reshape while adding digits at the end; deleting never rewrites
+      const dg=v.replace(/\D/g,'').slice(0,8);
+      v=dg.length>4?dg.slice(0,2)+'/'+dg.slice(2,4)+'/'+dg.slice(4):dg.length>2?dg.slice(0,2)+'/'+dg.slice(2):dg;
+      if(dg.length===2||dg.length===4)v+='/'}
+    t.value=prev=v;const iso=v.length===10?usToIso(v):'',bad=v.length===10&&!iso;
     e.hidden=!bad;t.setAttribute('aria-invalid',String(bad));if(iso)p.value=iso;onChange(iso)};
-  p.onchange=()=>{t.value=isoToUs(p.value);e.hidden=true;t.setAttribute('aria-invalid','false');onChange(p.value)};
+  p.onchange=()=>{t.value=prev=isoToUs(p.value);e.hidden=true;t.setAttribute('aria-invalid','false');onChange(p.value)};
   p.onclick=()=>{try{if(p.showPicker)p.showPicker()}catch(x){}}}
 
 /* ---------- photo editor (your own photos: date / place / delete) ---------- */
@@ -291,7 +300,7 @@ async function readMeta(f){
       if(typeof x.latitude==='number'&&typeof x.longitude==='number'&&(Math.abs(x.latitude)>1e-4||Math.abs(x.longitude)>1e-4)){lat=+x.latitude.toFixed(5);lng=+x.longitude.toFixed(5)}}}catch(e){}
   if(isHeic(f)&&(!taken||lat==null)){try{
     const u=new Uint8Array(await f.arrayBuffer());
-    for(let i=0;i<u.length-12&&i<20e6;i++){
+    for(let i=0;i<u.length-12;i++){
       if(u[i]===69&&u[i+1]===120&&u[i+2]===105&&u[i+3]===102&&u[i+4]===0&&u[i+5]===0&&((u[i+6]===77&&u[i+7]===77)||(u[i+6]===73&&u[i+7]===73))){
         const x=await exifr.parse(u.subarray(i+6),{tiff:true,exif:true,gps:true});
         if(x){const d=x.DateTimeOriginal||x.CreateDate;if(!taken&&d instanceof Date&&!isNaN(d))taken=dkey(d);
@@ -305,14 +314,22 @@ async function readMeta(f){
 function loadImg(f){return new Promise((res,rej)=>{const u=URL.createObjectURL(f),im=new Image();im.onload=()=>{URL.revokeObjectURL(u);res(im)};im.onerror=()=>{URL.revokeObjectURL(u);rej(new Error('Couldn’t open '+f.name))};im.src=u})}
 const toBlob=(c,q)=>new Promise((res,rej)=>c.toBlob(b=>b?res(b):rej(new Error('Couldn’t resize photo')),'image/jpeg',q));
 const isHeic=f=>/\.(heic|heif)$/i.test(f.name||'')||/hei[cf]/i.test(f.type||'');
-let heicLib=null,heicBusy=Promise.resolve();
-function loadHeic(){return heicLib||(heicLib=new Promise((res,rej)=>{if(window.heic2any)return res();const s=document.createElement('script');s.src='vendor/heic2any.min.js';s.onload=res;s.onerror=()=>{heicLib=null;rej(new Error('Couldn’t load the HEIC converter'))};document.head.appendChild(s)}))}
-function heicToJpeg(f){const run=async()=>{await loadHeic();const o=await window.heic2any({blob:f,toType:'image/jpeg',quality:.85});return Array.isArray(o)?o[0]:o};
-  const p=heicBusy.then(run,run);heicBusy=p.catch(()=>{});return p}
+const libs={};
+function loadLib(src,test){return libs[src]||(libs[src]=new Promise((res,rej)=>{if(test())return res();const s=document.createElement('script');s.src=src;s.onload=res;s.onerror=()=>{delete libs[src];rej(new Error('Couldn’t load '+src))};document.head.appendChild(s)}))}
+/* HEIC -> JPEG, one at a time (they are big). Newer converter first, older one as a backup. */
+let heicBusy=Promise.resolve();
+async function convertHeic(f){
+  const tries=[
+    async()=>{await loadLib('vendor/heic-to.js',()=>window.HeicTo);return await window.HeicTo({blob:f,type:'image/jpeg',quality:.85})},
+    async()=>{await loadLib('vendor/heic2any.min.js',()=>window.heic2any);const o=await window.heic2any({blob:f,toType:'image/jpeg',quality:.85});return Array.isArray(o)?o[0]:o}];
+  let last;for(const t of tries){try{const b=await t();if(b&&b.size>0)return b}catch(e){last=e}}
+  throw last||new Error('HEIC conversion failed')}
+function heicToJpeg(f){const run=()=>convertHeic(f);const p=heicBusy.then(run,run);heicBusy=p.catch(()=>{});return p}
 async function openImg(f){
   if(!isHeic(f))return loadImg(f);
   try{return await loadImg(f)}catch(e){}
-  try{return await loadImg(await heicToJpeg(f))}catch(e){throw new Error('Couldn’t convert '+f.name+' (HEIC)')}}
+  try{return await loadImg(await heicToJpeg(f))}
+  catch(e){throw new Error('Couldn’t convert '+f.name+'. It may be a damaged or unusual HEIC. Try exporting it as JPG.')}}
 async function makeJpegs(f){
   const im=await openImg(f),W=im.naturalWidth||im.width,H=im.naturalHeight||im.height,s=Math.min(1,1400/Math.max(W,H));
   const c=document.createElement('canvas');c.width=Math.max(1,Math.round(W*s));c.height=Math.max(1,Math.round(H*s));
@@ -370,17 +387,17 @@ const polaroid=url=>`<div class="pol"><img id="pimg" src="${esc(url)}" alt="Phot
 function lightbox(){const i=$('#pimg');if(!i)return;i.onclick=()=>{const l=$('#lightbox');l.hidden=false;l.innerHTML=`<img src="${esc(i.src)}" alt="">`;l.onclick=()=>{l.hidden=true;l.innerHTML=''}}}
 function preloadNext(){const r=S.room,nx=S.photos.find(p=>p.id===r.deck[r.round+1]);if(nx&&urlFor(nx.path+'.jpg')){const i=new Image();i.src=urlFor(nx.path+'.jpg')}}
 
-/* the 60 second round timer; the server decides when a round is really over */
+/* the round timer; the server decides when a round is really over */
 function clearTimer(){clearInterval(T.iv);T.iv=null}
 function startTimer(mode){
   clearTimer();T.sent=false;const key=S.room.game_no+':'+S.room.round;
   const tick=()=>{
     if(!S.room||S.room.game_no+':'+S.room.round!==key){clearTimer();return}
     const left=Math.max(0,deadline()-serverNow()),sec=Math.ceil(left/1000),bar=$('#tbar'),txt=$('#ttxt');
-    if(bar){bar.style.width=(left/ROUND_MS*100)+'%';bar.parentElement.classList.toggle('low',sec<=10)}
+    if(bar){bar.style.width=(left/roundMs()*100)+'%';bar.parentElement.classList.toggle('low',sec<=10)}
     if(txt)txt.textContent=left>0?`${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')}`:'Time’s up…';
     if(left<=0&&!T.sent&&mode==='guess'){T.sent=true;autoSubmit()}
-    if(serverNow()>=deadline()+Math.min(5000,ROUND_MS/4)&&Date.now()-T.lastClose>2500){T.lastClose=Date.now();API.closeRound(S.room.id).then(()=>refresh()).catch(()=>{})}};
+    if(serverNow()>=deadline()+Math.min(5000,roundMs()/4)&&Date.now()-T.lastClose>2500){T.lastClose=Date.now();API.closeRound(S.room.id).then(()=>refresh()).catch(()=>{})}};
   T.iv=setInterval(tick,250);tick()}
 async function autoSubmit(){const d=S.draft,r=S.room;
   if(!d||(!d.date&&!d.pt))return; // nothing entered: the server records 0 points

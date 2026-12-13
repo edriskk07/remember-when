@@ -20,3 +20,8 @@ Two free accounts: Supabase (database and photo storage) and GitHub (hosts the p
 
 ## 3. Play
 Open the link in Safari, Share > Add to Home Screen. Start a game, send the invite link, approve people as they ask to join.
+
+## Updating an existing site to v3 (round time setting, better HEIC)
+1. Supabase > SQL Editor > New query: paste all of `supabase/update-v3.sql` and click Run. Your games and photos are kept.
+2. GitHub: upload `app.js`, `api.js`, `index.html` and the `vendor` folder (new files: `heic-to.js`, `heic2any.min.js`). Do NOT upload `config.js`.
+3. Hard refresh the site (Ctrl+Shift+R, or close and reopen the tab on iPhone).
