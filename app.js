@@ -242,21 +242,41 @@ async function deleteGame(){const b=$('#del');if(!b.dataset.s){b.dataset.s=1;b.t
   try{const paths=S.photos.flatMap(p=>[p.path+'.jpg',p.path+'_t.jpg']);await API.removeFiles(paths);const code=S.room.code;await API.deleteRoom(S.room.id);forget(code);location.hash='#/'}
   catch(e){toast(friendly(e))}}
 
+/* ---------- date field: type MM/DD/YYYY or pick from a calendar ---------- */
+const isoToUs=s=>{const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(s||'');return m?`${m[2]}/${m[3]}/${m[1]}`:''};
+function usToIso(s){const m=/^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s);if(!m)return'';
+  const mo=+m[1],d=+m[2],y=+m[3];if(y<1900||mo<1||mo>12||d<1)return'';
+  const dt=new Date(y,mo-1,d);if(dt.getFullYear()!==y||dt.getMonth()!==mo-1||dt.getDate()!==d)return'';
+  const iso=`${m[3]}-${m[1]}-${m[2]}`;return iso>todayKey()?'':iso}
+function dateField(id,label,iso){
+  return`<div class="fld"><span class="fl">${label}</span><div class="df"><input type="text" id="${id}" inputmode="numeric" placeholder="MM/DD/YYYY" maxlength="10" autocomplete="off" aria-label="${label}" value="${esc(isoToUs(iso))}"><span class="calw"><span aria-hidden="true">📅</span><input type="date" id="${id}p" class="calp" aria-label="Pick from a calendar" min="1900-01-01" max="${todayKey()}" value="${esc(iso||'')}"></span></div><p class="note err" id="${id}e" hidden>Enter a real date like 06/14/2025 (not in the future).</p></div>`}
+/* onChange gets an ISO date (YYYY-MM-DD) when the date is complete and valid, otherwise '' */
+function bindDate(id,onChange){
+  const t=$('#'+id),p=$('#'+id+'p'),e=$('#'+id+'e');
+  t.oninput=()=>{const dg=t.value.replace(/\D/g,'').slice(0,8);
+    const v=dg.length>4?dg.slice(0,2)+'/'+dg.slice(2,4)+'/'+dg.slice(4):dg.length>2?dg.slice(0,2)+'/'+dg.slice(2):dg;
+    t.value=v;const iso=v.length===10?usToIso(v):'',bad=v.length===10&&!iso;
+    e.hidden=!bad;t.setAttribute('aria-invalid',String(bad));if(iso)p.value=iso;onChange(iso)};
+  p.onchange=()=>{t.value=isoToUs(p.value);e.hidden=true;t.setAttribute('aria-invalid','false');onChange(p.value)};
+  p.onclick=()=>{try{if(p.showPicker)p.showPicker()}catch(x){}}}
+
 /* ---------- photo editor (your own photos: date / place / delete) ---------- */
 function openEditor(id){
   const p=S.photos.find(x=>x.id===id);if(!p||p.owner!==S.uid)return;
-  const m=$('#modal');m.hidden=false;let pt=p.lat!=null?{lat:p.lat,lng:p.lng}:null;
+  const m=$('#modal');m.hidden=false;let pt=p.lat!=null?{lat:p.lat,lng:p.lng}:null,dateIso=p.taken_on||'';
   m.innerHTML=`<div class="sheet"><img class="ph" src="${esc(urlFor(p.path+'_t.jpg'))}" alt="">
-  <label>Date taken<input type="date" id="ed" value="${esc(p.taken_on||'')}" max="${todayKey()}"></label>
+  ${dateField('ed','Date taken',p.taken_on||'')}
   <p class="note" id="en">${pt?'Tap the map to move the pin.':'No place saved. Tap the map where this was taken.'}</p>
   <div id="emap" class="mapbox" style="height:300px;min-height:0"></div>
   <div class="row"><button class="pri" id="sv">Save</button><button id="cn">Cancel</button><button class="danger" id="dl">Delete photo</button></div></div>`;
+  bindDate('ed',v=>{dateIso=v});
   const v=pt?{c:[pt.lng,pt.lat],z:12}:view();
   mmap=newMap('emap',v.c,v.z);let mk=pt?pin(mmap,[pt.lng,pt.lat],COL[0]):null;
   mmap.on('click',e=>{pt={lat:+e.lngLat.lat.toFixed(5),lng:+e.lngLat.lng.toFixed(5)};if(mk)mk.setLngLat(e.lngLat);else mk=pin(mmap,e.lngLat,COL[0]);$('#en').textContent='Place set. Press Save.'});
   const close=()=>{m.hidden=true;m.innerHTML='';if(mmap){mmap.remove();mmap=null}};
   $('#cn').onclick=close;
-  $('#sv').onclick=async()=>{const patch={taken_on:$('#ed').value||null,lat:pt?pt.lat:null,lng:pt?pt.lng:null};
+  $('#sv').onclick=async()=>{if($('#ed').value&&!dateIso){toast('Fix the date first, or clear it.');return}
+    const patch={taken_on:dateIso||null,lat:pt?pt.lat:null,lng:pt?pt.lng:null};
     try{await API.updatePhoto(id,patch);close();await refresh();paint(true)}catch(e){toast(friendly(e))}};
   $('#dl').onclick=async()=>{const b=$('#dl');if(!b.dataset.s){b.dataset.s=1;b.textContent='Tap again to delete';return}
     try{await API.deletePhoto(id);await API.removeFiles([p.path+'.jpg',p.path+'_t.jpg']);close();await refresh();paint(true)}catch(e){toast(friendly(e))}}}
@@ -269,14 +289,32 @@ async function readMeta(f){
   try{const x=await exifr.parse(f,{tiff:true,exif:true,gps:true});
     if(x){const d=x.DateTimeOriginal||x.CreateDate;if(d instanceof Date&&!isNaN(d))taken=dkey(d);
       if(typeof x.latitude==='number'&&typeof x.longitude==='number'&&(Math.abs(x.latitude)>1e-4||Math.abs(x.longitude)>1e-4)){lat=+x.latitude.toFixed(5);lng=+x.longitude.toFixed(5)}}}catch(e){}
+  if(isHeic(f)&&(!taken||lat==null)){try{
+    const u=new Uint8Array(await f.arrayBuffer());
+    for(let i=0;i<u.length-12&&i<20e6;i++){
+      if(u[i]===69&&u[i+1]===120&&u[i+2]===105&&u[i+3]===102&&u[i+4]===0&&u[i+5]===0&&((u[i+6]===77&&u[i+7]===77)||(u[i+6]===73&&u[i+7]===73))){
+        const x=await exifr.parse(u.subarray(i+6),{tiff:true,exif:true,gps:true});
+        if(x){const d=x.DateTimeOriginal||x.CreateDate;if(!taken&&d instanceof Date&&!isNaN(d))taken=dkey(d);
+          if(lat==null&&typeof x.latitude==='number'&&typeof x.longitude==='number'&&(Math.abs(x.latitude)>1e-4||Math.abs(x.longitude)>1e-4)){lat=+x.latitude.toFixed(5);lng=+x.longitude.toFixed(5)}}
+        break}}
+  }catch(e){}}
   if(!taken){const m=f.name.match(/(20\d\d)[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])/);if(m)taken=`${m[1]}-${m[2]}-${m[3]}`}
   if(taken&&taken>todayKey())taken=null;
   return{taken,lat,lng}}
 
 function loadImg(f){return new Promise((res,rej)=>{const u=URL.createObjectURL(f),im=new Image();im.onload=()=>{URL.revokeObjectURL(u);res(im)};im.onerror=()=>{URL.revokeObjectURL(u);rej(new Error('Couldn’t open '+f.name))};im.src=u})}
 const toBlob=(c,q)=>new Promise((res,rej)=>c.toBlob(b=>b?res(b):rej(new Error('Couldn’t resize photo')),'image/jpeg',q));
+const isHeic=f=>/\.(heic|heif)$/i.test(f.name||'')||/hei[cf]/i.test(f.type||'');
+let heicLib=null,heicBusy=Promise.resolve();
+function loadHeic(){return heicLib||(heicLib=new Promise((res,rej)=>{if(window.heic2any)return res();const s=document.createElement('script');s.src='vendor/heic2any.min.js';s.onload=res;s.onerror=()=>{heicLib=null;rej(new Error('Couldn’t load the HEIC converter'))};document.head.appendChild(s)}))}
+function heicToJpeg(f){const run=async()=>{await loadHeic();const o=await window.heic2any({blob:f,toType:'image/jpeg',quality:.85});return Array.isArray(o)?o[0]:o};
+  const p=heicBusy.then(run,run);heicBusy=p.catch(()=>{});return p}
+async function openImg(f){
+  if(!isHeic(f))return loadImg(f);
+  try{return await loadImg(f)}catch(e){}
+  try{return await loadImg(await heicToJpeg(f))}catch(e){throw new Error('Couldn’t convert '+f.name+' (HEIC)')}}
 async function makeJpegs(f){
-  const im=await loadImg(f),W=im.naturalWidth||im.width,H=im.naturalHeight||im.height,s=Math.min(1,1400/Math.max(W,H));
+  const im=await openImg(f),W=im.naturalWidth||im.width,H=im.naturalHeight||im.height,s=Math.min(1,1400/Math.max(W,H));
   const c=document.createElement('canvas');c.width=Math.max(1,Math.round(W*s));c.height=Math.max(1,Math.round(H*s));
   c.getContext('2d').drawImage(im,0,0,c.width,c.height);
   const full=await toBlob(c,.8);
@@ -368,13 +406,13 @@ function renderGuess(ph){
   const d=S.draft;
   $('#root').innerHTML=`${scoreboard(r.round)}${timerHtml}${polaroid(urlFor(ph.path+'.jpg'))}
   <h2>Round ${r.round+1} of ${r.deck.length}</h2>
-  <label>When was this taken?<input type="date" id="dt" max="${todayKey()}" value="${esc(d.date)}"></label>
+  ${dateField('dt','When was this taken?',d.date)}
   <p class="note">Where was this? Drag and zoom the map, then tap to drop your pin.</p>
   <div id="gmap" class="mapbox"></div><p id="merr" class="err note" hidden>The map couldn’t load. Check your connection and reload.</p>
   <button class="pri" id="sub" style="width:100%" disabled>Lock in guess</button>`;
   lightbox();startTimer('guess');
   const upd=()=>{$('#sub').disabled=!(d.date&&d.pt)};
-  $('#dt').oninput=e=>{d.date=e.target.value;upd()};
+  bindDate('dt',v=>{d.date=v;upd()});
   gmap=newMap('gmap',d.pt?[d.pt.lng,d.pt.lat]:v.c,d.pt?Math.max(v.z,8):v.z);let mk=d.pt?pin(gmap,[d.pt.lng,d.pt.lat],colorOf(S.uid)):null;
   gmap.on('error',e=>{if(e&&e.error&&/fetch|network|Failed/i.test(e.error.message||''))$('#merr').hidden=false});
   gmap.on('click',e=>{d.pt={lat:e.lngLat.lat,lng:e.lngLat.lng};if(mk)mk.setLngLat(e.lngLat);else mk=pin(gmap,e.lngLat,colorOf(S.uid));upd()});

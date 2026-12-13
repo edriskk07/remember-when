@@ -73,6 +73,11 @@ label{display:block;margin:12px 0;font-size:.92rem;color:var(--mut)}
 .tw{overflow-x:auto;margin-top:8px}table{border-collapse:collapse;width:100%;font-size:.85rem}th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th:first-child,td:first-child{text-align:left}
 td img{width:44px;height:44px;object-fit:cover;border-radius:6px;display:block}
 .tile div.img{position:absolute;inset:0}.tile span.chk{display:grid;place-items:center;position:absolute;left:6px;top:6px;width:30px;height:30px;border-radius:50%;background:rgba(255,255,255,.9);border:2px solid #fff;color:#fff;font-weight:700}.tile span.chk.on{background:var(--ok)}
+.fld{margin:12px 0}.fl{display:block;font-size:.92rem;color:var(--mut)}
+.df{position:relative;margin-top:4px}.df>input[type=text]{margin-top:0;padding-right:54px;letter-spacing:.04em}
+.df>input[aria-invalid=true]{border-color:var(--bad)}
+.calw{position:absolute;right:0;top:0;bottom:0;width:50px;display:grid;place-items:center;overflow:hidden;font-size:1.2rem}
+.calp{position:absolute;inset:0;width:100%;height:100%;min-height:0;margin:0;padding:0;border:0;opacity:0;cursor:pointer}
 [hidden]{display:none!important}
 .maplibregl-ctrl-top-right{top:6px}
 </style>
@@ -84,7 +89,7 @@ td img{width:44px;height:44px;object-fit:cover;border-radius:6px;display:block}
 <div id="modal" class="ov" hidden></div>
 <div id="lightbox" class="ov lb" hidden></div>
 <div id="toast" hidden></div>
-<input type="file" id="picker" accept="image/*" multiple hidden>
+<input type="file" id="picker" accept="image/*,.heic,.heif,.HEIC,.HEIF" multiple hidden>
 <script src="config.js"></script>
 <script src="vendor/supabase.js"></script>
 <script src="vendor/maplibre-gl.js"></script>
